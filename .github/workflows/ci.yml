@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+          cache-dependency-glob: "pyproject.toml"
+
+      - name: Run tests
+        run: uv run --extra dev pytest -q
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: "pyproject.toml"
+
+      - name: Ruff
+        run: uv run --extra dev ruff check .
+
+  # Prove the console script and the module entry point actually work after a
+  # clean install. The source-tree tests import from caption_audit/ and call main()
+  # directly, so they would still pass if the [project.scripts] entry point or
+  # the package layout were broken.
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: "pyproject.toml"
+
+      - name: Build wheel
+        run: uv build --wheel
+
+      - name: Install the wheel into a clean env
+        run: |
+          uv venv /tmp/wheelenv
+          uv pip install --python /tmp/wheelenv/bin/python "$(ls dist/*.whl)" pytest
+
+      - name: Run the test suite against the installed wheel
+        run: cd /tmp && /tmp/wheelenv/bin/pytest "$GITHUB_WORKSPACE/tests" -q
+
+      - name: Console script and module entry point
+        run: |
+          /tmp/wheelenv/bin/caption-audit --version
+          /tmp/wheelenv/bin/python -m caption_audit --version
+
+      - name: End-to-end run with the documented exit codes
+        run: |
+          set -eu
+          bin=/tmp/wheelenv/bin/caption-audit
+          mkdir -p /tmp/ds && rm -f /tmp/ds/*
+          i=0
+          while IFS= read -r line; do
+            i=$((i + 1))
+            printf '%s' "$line" > "/tmp/ds/img_$i.txt"
+            printf '\211PNG\r\n\032\n' > "/tmp/ds/img_$i.png"
+          done <<'CAPTIONS'
+          sks1 in a garden, red coat, morning light
+          sks1 on a boat, blue sweater, dusk
+          sks1 near a wall, green jacket, harsh noon sun
+          sks1 at a desk, yellow shirt, lamp glow
+          sks1 by a lake, black raincoat, fog
+          sks1 inside a train, white blouse, window light
+          CAPTIONS
+
+          echo "--- a spread caption set must exit 0"
+          "$bin" --dir /tmp/ds --trigger sks1 --no-color
+
+          echo "--- one phrase in every caption must exit 1"
+          for f in /tmp/ds/*.txt; do printf ', soft paper texture' >> "$f"; done
+          if "$bin" --dir /tmp/ds --trigger sks1 --no-color; then
+            echo "expected exit 1 on a fused token, got 0"; exit 1
+          fi
+
+          echo "--- declaring it intentional must clear the gate"
+          "$bin" --dir /tmp/ds --trigger sks1 --fuse "soft paper texture" --no-color

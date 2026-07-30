@@ -1,0 +1,70 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "caption-audit"
+version = "1.1.1"
+description = "Find the tokens that are fused with your LoRA trigger word, before you spend a training run."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "beycan", email = "halilbeycan0@gmail.com" }]
+keywords = [
+    "lora",
+    "dataset",
+    "captions",
+    "stable-diffusion",
+    "flux",
+    "qwen-image",
+    "z-image",
+    "training",
+    "machine-learning",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Multimedia :: Graphics",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Utilities",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "ruff>=0.6"]
+
+[project.urls]
+Homepage = "https://github.com/0xBeycan/caption-audit"
+Repository = "https://github.com/0xBeycan/caption-audit"
+Issues = "https://github.com/0xBeycan/caption-audit/issues"
+
+[project.scripts]
+"caption-audit" = "caption_audit.cli:run"
+
+[tool.hatch.build.targets.wheel]
+packages = ["caption_audit"]
+
+[tool.hatch.build.targets.sdist]
+include = ["caption_audit", "tests", "README.md", "LICENSE"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+# The codebase uses printf-style formatting throughout and does so consistently.
+# Rewriting 108 call sites to f-strings is churn, and ruff marks most of those
+# fixes unsafe, so the rule is off rather than half-applied.
+ignore = ["UP031"]

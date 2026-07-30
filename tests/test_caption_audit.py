@@ -1,0 +1,213 @@
+"""Every check is exercised against a synthetic fixture that deliberately
+contains one of each defect. stdlib only - run with `python -m unittest`."""
+
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+from caption_audit.checks import check_distribution, check_redundancy
+from caption_audit.cli import main
+from caption_audit.constants import SEV_CRITICAL, SEV_INTENDED
+from caption_audit.text import levenshtein, ngrams_of, segments, tokenize
+
+TRIGGER = "sksperson"
+
+# 'soft paper texture' is in every non-empty caption -> fused adjective phrase
+BROKEN = [
+    "sksperson, standing in a doorway, soft paper texture, warm light",
+    "sksperson, sitting on a stool, soft paper texture, cold light",
+    "sksperson, walking down a street, soft paper texture, overcast",
+    "sksperson, leaning on a wall, soft paper texture, neon light",
+    "sksperson, holding a cup, soft paper texture, kitchen background",
+    "sksperson, looking away, soft paper texture, forest background",
+    "sksperson, close-up portrait, soft paper texture, studio background",
+    "sksperson, full body shot, soft paper texture, beach background",
+    "sksperson, seated at a table, soft paper texture, cafe background",  # duplicate pair
+    "sksperson, seated at a table, soft paper texture, cafe background",
+    "sksperson, riding a bicycle, soft paper texture, park background, sunny",  # near-dup
+    "sksperson, riding a bicycle, soft paper texture, park background",
+    "sksperso, crouching low, soft paper texture, garage background",  # trigger typo
+    "   ",  # empty caption
+]
+
+CLEAN = [
+    "sks1 in a garden, red coat, morning light",
+    "sks1 on a boat, blue sweater, dusk",
+    "sks1 near a wall, green jacket, harsh noon sun",
+    "sks1 at a desk, yellow shirt, lamp glow",
+    "sks1 by a lake, black raincoat, fog",
+    "sks1 inside a train, white blouse, window light",
+]
+
+PNG = b"\x89PNG\r\n\x1a\n"
+
+
+def build(directory, captions, *, orphan_image=False, latin1=False):
+    os.makedirs(directory, exist_ok=True)
+    for i, text in enumerate(captions, 1):
+        stem = "img_%03d" % i
+        with open(os.path.join(directory, stem + ".txt"), "w", encoding="utf-8") as fh:
+            fh.write(text)
+        with open(os.path.join(directory, stem + ".png"), "wb") as fh:
+            fh.write(PNG)
+    if orphan_image:
+        with open(os.path.join(directory, "img_099.png"), "wb") as fh:
+            fh.write(PNG)
+    if latin1:
+        with open(os.path.join(directory, "img_100.txt"), "wb") as fh:
+            fh.write("sksperson, wearing a caf\xe9 jacket, soft paper texture".encode("latin-1"))
+        with open(os.path.join(directory, "img_100.png"), "wb") as fh:
+            fh.write(PNG)
+    return directory
+
+
+def run_cli(*argv):
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        code = main(list(argv))
+    return code, buf.getvalue()
+
+
+class TextTests(unittest.TestCase):
+    def test_tokenize_strips_punctuation_and_case(self):
+        self.assertEqual(tokenize("A Close-up, PORTRAIT."), ["a", "close-up", "portrait"])
+
+    def test_segments_split_on_commas_and_sentences(self):
+        self.assertEqual(
+            segments("long straight hair, black top. Standing outside."),
+            ["long straight hair", "black top", "standing outside"],
+        )
+
+    def test_ngrams_never_straddle_a_segment(self):
+        segs = [["red", "scarf"], ["wearing", "a", "coat"]]
+        self.assertNotIn("scarf wearing", ngrams_of(segs, 2))
+
+    def test_levenshtein_cutoff(self):
+        self.assertEqual(levenshtein("sksperso", "sksperson"), 1)
+        self.assertGreater(levenshtein("banana", "sksperson"), 2)
+
+
+class RedundancyTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_exact_and_near_duplicates(self):
+        from caption_audit.loader import scan_dir
+
+        build(os.path.join(self.tmp, "d"), BROKEN)
+        captions, _, _ = scan_dir(os.path.join(self.tmp, "d"))
+        rep = check_redundancy(captions, 0.9)
+        self.assertEqual(len(rep["exact"]), 1)
+        self.assertEqual(sorted(rep["exact"][0]["files"]), ["img_009", "img_010"])
+        self.assertTrue(any(p["jaccard"] >= 0.9 for p in rep["near"]))
+
+    def test_distribution_reports_diversity(self):
+        from caption_audit.loader import scan_dir
+
+        build(os.path.join(self.tmp, "c"), CLEAN)
+        captions, _, _ = scan_dir(os.path.join(self.tmp, "c"))
+        stats = check_distribution(captions)
+        self.assertGreater(stats["type_token_ratio"], 0.5)
+        self.assertEqual(stats["unique_tokens"], len({t for c in captions for t in c.tokens}))
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.broken = build(
+            os.path.join(self.tmp, "broken"), BROKEN, orphan_image=True, latin1=True
+        )
+        self.clean = build(os.path.join(self.tmp, "clean"), CLEAN)
+
+    def test_every_check_fires_on_the_fixture(self):
+        code, out = run_cli("--dir", self.broken, "--trigger", TRIGGER, "--no-color")
+        self.assertEqual(code, 1)
+        self.assertIn("image(s) have no caption file", out)  # pairing: orphan image
+        self.assertIn("empty or whitespace-only", out)  # pairing: empty caption
+        self.assertIn("encoding problems", out)  # pairing: non-UTF8
+        self.assertIn("missing from 2/15 captions", out)  # trigger coverage
+        self.assertIn("sksperso (edit distance 1", out)  # trigger typo
+        self.assertIn("soft paper texture", out)  # document frequency
+        self.assertIn("byte-identical captions", out)  # redundancy: exact
+        self.assertIn("near-duplicate caption pair", out)  # redundancy: near
+        self.assertIn("FAIL", out)
+
+    def test_clean_set_passes_with_exit_zero(self):
+        code, out = run_cli("--dir", self.clean, "--trigger", "sks1", "--no-color")
+        self.assertEqual(code, 0)
+        self.assertIn("PASS", out)
+
+    def test_fuse_moves_a_finding_out_of_the_exit_code(self):
+        before, _ = run_cli("--dir", self.broken, "--trigger", TRIGGER, "--no-color")
+        _, out = run_cli(
+            "--dir", self.broken, "--trigger", TRIGGER, "--fuse", "soft paper texture",
+            "--no-color",
+        )
+        self.assertEqual(before, 1)
+        self.assertIn(SEV_INTENDED, out)
+        self.assertNotIn("%s  soft paper texture" % SEV_CRITICAL, out)
+
+    def test_trigger_is_inferred_when_not_given(self):
+        code, out = run_cli("--dir", self.clean, "--no-color")
+        self.assertEqual(code, 0)
+        self.assertIn("[INFERRED]", out)
+        self.assertIn("sks1", out)
+
+    def test_json_is_machine_readable(self):
+        _, out = run_cli("--dir", self.broken, "--trigger", TRIGGER, "--format", "json")
+        data = json.loads(out)
+        self.assertEqual(data["meta"]["tool"], "caption-audit")
+        self.assertTrue(data["df"]["primary"])
+        self.assertTrue(data["df"]["primary"][0]["files"])
+
+    def test_markdown_renders(self):
+        _, out = run_cli("--dir", self.broken, "--trigger", TRIGGER, "--format", "md")
+        self.assertIn("# Caption audit", out)
+        self.assertIn("| Severity | Term |", out)
+
+    def test_compare_puts_sets_side_by_side(self):
+        code, out = run_cli(
+            "--compare", self.broken, self.clean, "--trigger", TRIGGER, "--no-color"
+        )
+        self.assertEqual(code, 1)  # one set has CRITICAL findings
+        self.assertIn("SET SUMMARY", out)
+        self.assertIn("DOCUMENT FREQUENCY BY SET", out)
+
+    def test_thresholds_are_respected(self):
+        code, _ = run_cli(
+            "--dir", self.broken, "--trigger", TRIGGER, "--no-color",
+            "--critical-threshold", "0.99", "--warn-threshold", "0.5",
+        )
+        # pairing and trigger findings are still CRITICAL, so still 1
+        self.assertEqual(code, 1)
+
+    def test_caption_only_directory_is_handled(self):
+        only = os.path.join(self.tmp, "captions_only")
+        os.makedirs(only)
+        for i, text in enumerate(CLEAN, 1):
+            with open(os.path.join(only, "c%d.txt" % i), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        code, out = run_cli("--dir", only, "--trigger", "sks1", "--no-color")
+        self.assertEqual(code, 0)
+        self.assertIn("caption-only mode", out)
+
+    def test_missing_directory_exits_two(self):
+        with self.assertRaises(SystemExit):
+            run_cli("--dir", os.path.join(self.tmp, "nope"), "--trigger", "x")
+
+    def test_empty_directory_exits_two(self):
+        empty = os.path.join(self.tmp, "empty")
+        os.makedirs(empty)
+        code, _ = run_cli("--dir", empty, "--trigger", "x")
+        self.assertEqual(code, 2)
+
+
+if __name__ == "__main__":
+    sys.exit(not unittest.main(exit=False).result.wasSuccessful())
