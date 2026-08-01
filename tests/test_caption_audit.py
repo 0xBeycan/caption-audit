@@ -47,19 +47,45 @@ CLEAN = [
 # trigger and class word declared and actually written, as a bigram in every
 # caption: the shape a correctly declared run has
 CLASSED = [
-    "m3i-l1 woman, standing in a doorway, warm light",
-    "m3i-l1 woman, sitting on a stool, cold light",
-    "m3i-l1 woman, walking down a street, overcast sky",
-    "m3i-l1 woman, holding a cup, kitchen background",
+    "qvx7t woman, standing in a doorway, warm light",
+    "qvx7t woman, sitting on a stool, cold light",
+    "qvx7t woman, walking down a street, overcast sky",
+    "qvx7t woman, holding a cup, kitchen background",
 ]
 
 # the same set with the class word declared on the command line but never
 # written into a caption - the case that used to report nothing at all
-UNCLASSED = [c.replace("m3i-l1 woman", "m3i-l1") for c in CLASSED]
+UNCLASSED = [c.replace("qvx7t woman", "qvx7t") for c in CLASSED]
 
 # multi-token class word, present as a phrase in three captions of four
-PHRASED = ([c.replace("m3i-l1 woman", "m3i-l1 young woman") for c in CLASSED[:3]]
+PHRASED = ([c.replace("qvx7t woman", "qvx7t young woman") for c in CLASSED[:3]]
            + [CLASSED[3]])
+
+# every caption is the trigger and nothing else: a captioning style, not a defect
+BARE = ["qvx7t"] * 5
+
+# flowing prose rather than a tag list, the way a captioner writes them.
+# 'wearing' is in 4 of 5 and 'toward' in 2 of 5, and neither names an attribute
+# of its own - the garment behind 'wearing' is different every time
+RELATIONAL = [
+    "qvx7t woman leans into the window light wearing a linen blouse and looks "
+    "past the camera.",
+    "qvx7t woman walks toward the bridge wearing a heavy wool coat while the "
+    "fog thins out.",
+    "qvx7t woman sits at a cluttered desk wearing round glasses and reads "
+    "without looking up.",
+    "qvx7t woman leans toward the railing wearing a striped shirt as the "
+    "harbour blurs behind her.",
+    "qvx7t woman laughs at something off frame near a crowded market stall in "
+    "bright noon sun.",
+]
+
+# the same set with one garment worn in every image: the connector is still not
+# the finding, but the thing it introduces has become one
+SAME_GARMENT = [c.replace("a linen blouse", "a red scarf")
+                 .replace("a heavy wool coat", "a red scarf")
+                 .replace("round glasses", "a red scarf")
+                 .replace("a striped shirt", "a red scarf") for c in RELATIONAL]
 
 PNG = b"\x89PNG\r\n\x1a\n"
 
@@ -238,7 +264,7 @@ class DeclaredTermTests(unittest.TestCase):
         self.unclassed = build(os.path.join(self.tmp, "unclassed"), UNCLASSED)
 
     def test_class_word_at_zero_is_visible_and_warns(self):
-        code, out = run_cli("--dir", self.unclassed, "--trigger", "m3i-l1",
+        code, out = run_cli("--dir", self.unclassed, "--trigger", "qvx7t",
                             "--class-word", "woman", "--no-color")
         self.assertEqual(code, 0)  # a WARNING never moves the gate
         self.assertIn("class woman   : 0.0% (0/4)", out)
@@ -248,7 +274,7 @@ class DeclaredTermTests(unittest.TestCase):
         self.assertIn("PASS WITH WARNINGS", out)
 
     def test_class_word_at_full_coverage_is_expected_and_silent(self):
-        code, out = run_cli("--dir", self.classed, "--trigger", "m3i-l1",
+        code, out = run_cli("--dir", self.classed, "--trigger", "qvx7t",
                             "--class-word", "woman", "--no-color")
         self.assertEqual(code, 0)
         self.assertIn("class woman   : 100.0% (4/4)", out)
@@ -260,19 +286,19 @@ class DeclaredTermTests(unittest.TestCase):
         """LOCK-IN. The trigger+class bigram at 100% is the declared identity,
         not a fusion finding, and its fragments belong under it. This is
         correct today and must stay that way."""
-        code, out = run_cli("--dir", self.classed, "--trigger", "m3i-l1",
+        code, out = run_cli("--dir", self.classed, "--trigger", "qvx7t",
                             "--class-word", "woman", "--no-color")
         self.assertEqual(code, 0)
-        self.assertRegex(out, r"EXPECTED\s+m3i-l1 woman\s+segment\+bigram\s+4\s+100\.0%")
-        self.assertIn("(part of 'm3i-l1 woman')", out)  # fragments subsumed
-        _, js = run_cli("--dir", self.classed, "--trigger", "m3i-l1",
+        self.assertRegex(out, r"EXPECTED\s+qvx7t woman\s+segment\+bigram\s+4\s+100\.0%")
+        self.assertIn("(part of 'qvx7t woman')", out)  # fragments subsumed
+        _, js = run_cli("--dir", self.classed, "--trigger", "qvx7t",
                         "--class-word", "woman", "--format", "json")
         data = json.loads(js)
         self.assertEqual(data["summary"]["critical"], 0)
         self.assertFalse([r for r in data["df"]["primary"] if r["severity"] == SEV_CRITICAL])
 
     def test_fuse_term_at_zero_is_visible_as_intended(self):
-        code, out = run_cli("--dir", self.classed, "--trigger", "m3i-l1",
+        code, out = run_cli("--dir", self.classed, "--trigger", "qvx7t",
                             "--class-word", "woman", "--fuse", "red scarf", "--no-color")
         self.assertEqual(code, 0)
         self.assertRegex(out, r"INTENDED\s+red scarf\s+declared\s+0\s+0\.0%")
@@ -280,7 +306,7 @@ class DeclaredTermTests(unittest.TestCase):
     def test_multi_token_class_word_matches_at_phrase_level(self):
         d = build(os.path.join(self.tmp, "phrased"), PHRASED)
         # declared with capitals against lowercase captions, like the trigger
-        code, out = run_cli("--dir", d, "--trigger", "m3i-l1",
+        code, out = run_cli("--dir", d, "--trigger", "qvx7t",
                             "--class-word", "Young Woman", "--no-color")
         self.assertEqual(code, 0)
         self.assertIn("75.0% (3/4)", out)
@@ -288,13 +314,13 @@ class DeclaredTermTests(unittest.TestCase):
         self.assertIn("appears in 3/4 captions", out)
 
     def test_declared_row_survives_max_rows(self):
-        code, out = run_cli("--dir", self.unclassed, "--trigger", "m3i-l1",
+        code, out = run_cli("--dir", self.unclassed, "--trigger", "qvx7t",
                             "--class-word", "woman", "--max-rows", "1", "--no-color")
         self.assertEqual(code, 0)
         self.assertRegex(out, r"EXPECTED\s+woman\s+declared")
 
     def test_declared_terms_reach_json_and_markdown(self):
-        _, js = run_cli("--dir", self.unclassed, "--trigger", "m3i-l1",
+        _, js = run_cli("--dir", self.unclassed, "--trigger", "qvx7t",
                         "--class-word", "woman", "--fuse", "red scarf",
                         "--format", "json")
         data = json.loads(js)
@@ -308,10 +334,106 @@ class DeclaredTermTests(unittest.TestCase):
         self.assertEqual(declared["woman"]["df"], 0)
         self.assertEqual(declared["red scarf"]["severity"], SEV_INTENDED)
 
-        _, md = run_cli("--dir", self.unclassed, "--trigger", "m3i-l1",
+        _, md = run_cli("--dir", self.unclassed, "--trigger", "qvx7t",
                         "--class-word", "woman", "--format", "md")
         self.assertIn("- class word `woman` coverage: 0.0% (0/4)", md)
         self.assertIn("| EXPECTED | `woman` | declared | 0 | 0.0% |", md)
+
+
+class RelationalWordTests(unittest.TestCase):
+    """'wearing' at 80% is not a bias: there is no other word for it, and the
+    thing that can actually be biased is the garment it introduces, which is
+    measured on its own. Flagging the connector sent the reader looking for a
+    caption fix that does not exist."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.d = build(os.path.join(self.tmp, "rel"), RELATIONAL)
+
+    def cli(self, *extra):
+        return run_cli("--dir", self.d, "--trigger", "qvx7t",
+                       "--class-word", "woman", "--no-color", *extra)
+
+    def test_relational_word_is_not_flagged_but_is_reported(self):
+        code, out = self.cli()
+        self.assertEqual(code, 0)
+        self.assertIn("PASS", out)
+        # no interpretation block, no exit-code weight - but the number is stated
+        self.assertNotRegex(out, r"WARNING\s+wearing")
+        self.assertIn("relational, so the bias would be in what follows", out)
+        self.assertIn("wearing 80%", out)
+
+    def test_prepositions_are_function_words(self):
+        _, js = run_cli("--dir", self.d, "--trigger", "qvx7t",
+                        "--class-word", "woman", "--format", "json")
+        rows = {r["term"]: r for r in json.loads(js)["df"]["rows"]}
+        self.assertFalse(rows["toward"]["flagged"])
+        self.assertEqual(rows["toward"]["suppressed_reason"], "function word")
+        self.assertEqual(rows["wearing"]["suppressed_reason"], "relational word")
+
+    def test_no_stopwords_brings_them_back(self):
+        _, out = self.cli("--no-stopwords")
+        self.assertRegex(out, r"WARNING\s+wearing")
+        self.assertNotIn("relational, so the bias", out)
+
+    def test_the_object_behind_the_connector_is_still_measured(self):
+        """The suppression must not swallow a real finding: a garment worn in
+        every image is flagged, connector or not."""
+        d = build(os.path.join(self.tmp, "same"), SAME_GARMENT)
+        code, out = run_cli("--dir", d, "--trigger", "qvx7t",
+                            "--class-word", "woman", "--no-color")
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"WARNING\s+a red scarf")
+        self.assertRegex(out, r"WARNING\s+red scarf")
+        self.assertRegex(out, r"WARNING\s+scarf\s+unigram")
+
+
+class BareTriggerTests(unittest.TestCase):
+    """Captions that are only the trigger are a captioning style, not a defect:
+    identical captions and a near-zero type-token ratio are what that style is,
+    so they must not fail the pre-training gate."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.d = build(os.path.join(self.tmp, "bare"), BARE)
+
+    def test_bare_trigger_set_passes(self):
+        code, out = run_cli("--dir", self.d, "--trigger", "qvx7t", "--no-color")
+        self.assertEqual(code, 0)
+        self.assertIn("mode     : bare-trigger set", out)
+        self.assertIn("[INFO] 1 group(s) of byte-identical captions", out)
+        self.assertIn("identical by construction", out)
+        self.assertIn("bare-trigger set: type-token ratio", out)
+        self.assertNotIn("[CRITICAL]", out)
+        self.assertIn("PASS", out)
+
+    def test_declared_class_word_still_warns_in_a_bare_set(self):
+        """The style explains the duplicates. It does not excuse a --class-word
+        that was never written into the captions."""
+        code, out = run_cli("--dir", self.d, "--trigger", "qvx7t",
+                            "--class-word", "woman", "--no-color")
+        self.assertEqual(code, 0)
+        self.assertIn("declared class word 'woman' appears in 0/5 captions", out)
+        self.assertIn("PASS WITH WARNINGS", out)
+
+    def test_one_descriptive_caption_ends_the_exemption(self):
+        """Half bare, half described is not a style - it is an unfinished set,
+        and the identical half is a real finding again."""
+        mixed = BARE + ["qvx7t, red coat, harsh noon sun"]
+        d = build(os.path.join(self.tmp, "mixed"), mixed)
+        code, out = run_cli("--dir", d, "--trigger", "qvx7t", "--no-color")
+        self.assertEqual(code, 1)
+        self.assertNotIn("bare-trigger set", out)
+        self.assertIn("[CRITICAL] 1 group(s) of byte-identical captions", out)
+
+    def test_bare_trigger_is_visible_in_json(self):
+        _, js = run_cli("--dir", self.d, "--trigger", "qvx7t", "--format", "json")
+        data = json.loads(js)
+        self.assertTrue(data["meta"]["bare_trigger"])
+        self.assertTrue(data["redundancy"]["bare_trigger"])
+        self.assertEqual(data["summary"]["critical"], 0)
 
 
 if __name__ == "__main__":

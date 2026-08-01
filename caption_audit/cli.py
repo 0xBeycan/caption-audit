@@ -11,6 +11,7 @@ from .checks import (
     check_redundancy,
     check_trigger,
     infer_trigger,
+    is_bare_trigger_set,
 )
 from .constants import CAPTION_EXT, SEV_CRITICAL, SEV_WARNING, VERSION
 from .interpret import interpretation_for
@@ -44,6 +45,18 @@ severity
   INFO       df 35-60%   worth watching
   INTENDED   you declared it with --fuse; excluded from the exit code
   EXPECTED   the trigger or a --class-word; supposed to be everywhere
+
+what is never flagged
+  function and relational words. 'wearing' in 60% of captions is not a bias:
+  there is no other word for it and every clothed subject is wearing something.
+  What can be biased is the object it introduces, and that is measured on its
+  own ('wearing sunglasses', 'sunglasses'). Such terms are listed as a footnote
+  under the table; --no-stopwords puts them back in the flag list.
+
+  a bare-trigger set - every caption is the trigger, plus any --class-word, and
+  nothing else - is recognised as a style rather than a defect. Identical
+  captions and a near-zero type-token ratio are what that style is, so they are
+  reported as INFO instead of failing the run.
 
 two causes, opposite fixes
   caption-audit reads captions, not images, so it cannot tell these apart and will
@@ -116,7 +129,9 @@ def build_parser():
     g.add_argument("--jaccard", type=float, default=0.9, metavar="F",
                    help="near-duplicate caption threshold (default 0.9)")
     g.add_argument("--no-stopwords", action="store_true",
-                   help="stop filtering function words out of the flag list")
+                   help="stop filtering function words out of the flag list. "
+                        "Also brings back relational words such as 'wearing' or "
+                        "'holding', which name no visible attribute on their own")
 
     g = ap.add_argument_group("output")
     g.add_argument("--format", choices=("term", "md", "json"), default="term",
@@ -154,11 +169,12 @@ def analyze(directory, args):
             return None
 
     caption_only = len(img_paths) == 0
+    bare_trigger = is_bare_trigger_set(captions, trigger, args.class_word)
     pairing = check_pairing(captions, img_paths, orphan_images, caption_only)
     trig = check_trigger(captions, trigger, args.class_word)
     df = check_document_frequency(captions, trigger, args.class_word, args)
-    redundancy = check_redundancy(captions, args.jaccard)
-    distribution = check_distribution(captions)
+    redundancy = check_redundancy(captions, args.jaccard, bare_trigger)
+    distribution = check_distribution(captions, bare_trigger)
 
     interpretation = {}
     for r in df["primary"]:
@@ -179,6 +195,7 @@ def analyze(directory, args):
             "label": os.path.basename(directory.rstrip(os.sep)) or directory,
             "images_dir": args.images_dir,
             "trigger_inferred": trigger_inferred,
+            "bare_trigger": bare_trigger,
             "fuse": list(args.fuse or []),
             "thresholds": {
                 "critical": args.critical_threshold,

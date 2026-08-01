@@ -2,7 +2,7 @@
 
 import re
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 
@@ -19,8 +19,29 @@ some any each every other another same such own
 do does did done doing have has had having will would shall should can could
 may might must
 up down out off again further then once
+toward towards against behind across around along past within throughout
+beneath underneath atop amid amidst upon beyond about after before than
 s t d ll m o re ve y
 """.split())
+
+CONNECTORS = frozenset("""
+wear wears wearing worn dress dressed
+hold holds holding held carry carries carrying carried
+feature features featuring show shows showing shown
+depict depicts depicting contain contains containing
+include includes including
+""".split())
+"""Relational words: on their own they name no visible attribute.
+
+'wearing' at 60% document frequency is not a bias - there is no other word for
+it, and every clothed subject is wearing something. What can be biased is the
+object it introduces, and that is already measured as its own term ('wearing
+sunglasses', 'sunglasses'). So the bare word, and any phrase ending in one, is
+excluded from flagging exactly the way a function word is. --no-stopwords
+brings them back.
+"""
+
+FUNCTION_WORDS = STOPWORDS | CONNECTORS
 
 SEV_CRITICAL = "CRITICAL"
 

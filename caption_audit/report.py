@@ -68,6 +68,29 @@ def clip_rows(rows, max_rows):
     kept = [r for r in rows[max_rows:] if r.get("declared")]
     return shown + kept, len(rows) - len(shown) - len(kept)
 
+def suppressed_note(df, args, limit=8):
+    """Footnote naming the terms the function-word filter kept out of the table.
+
+    Hiding a term at 60% without saying so would be the same silent pass the
+    declared-class-word row exists to prevent: the number is real, it is only
+    the flag that is wrong.
+    """
+    rows = df.get("suppressed") or []
+    if not rows or args.no_stopwords:
+        return []
+    # single words only: 'wearing a' is a fragment of the same fact and adds
+    # nothing the count line does not already say
+    rel = [r for r in rows
+           if r["suppressed_reason"] == "relational word" and r["size"] == 1]
+    out = ["   %d term(s) above the info threshold are not flagged: function and "
+           "relational words (--no-stopwords to list them)" % len(rows)]
+    if rel:
+        out.append("   relational, so the bias would be in what follows, not in "
+                   "the word itself: %s"
+                   % ", ".join("%s %.0f%%" % (r["term"], 100 * r["df_ratio"])
+                               for r in rel[:limit]))
+    return out
+
 def render_findings(add, p, findings, ok=None):
     if not findings:
         if ok:
@@ -99,6 +122,9 @@ def render_term_report(rep, p, args):
     add(p.dim("thresholds: critical >=%.0f%%  warning >=%.0f%%  info >=%.0f%%"
               % (100 * args.critical_threshold, 100 * args.warn_threshold,
                  100 * args.info_threshold)))
+    if rep["meta"].get("bare_trigger"):
+        add(p.dim("mode     : bare-trigger set - every caption is the trigger "
+                  "and nothing else. Duplicate and diversity checks report INFO."))
     add("")
 
     # 1 pairing
@@ -148,6 +174,8 @@ def render_term_report(rep, p, args):
             add(table_row(p, r))
         if hidden:
             add(p.dim("   ... %d more rows (raise --max-rows)" % hidden))
+    for line in suppressed_note(df, args):
+        add(p.dim(line))
     add("")
 
     # 4 co-occurrence + interpretation
@@ -201,7 +229,14 @@ def render_term_report(rep, p, args):
     render_findings(add, p, rep["redundancy"]["findings"],
                     ok="no exact duplicates, no near-duplicates above Jaccard %.2f"
                        % rep["redundancy"]["threshold"])
-    if rep["redundancy"]["exact"] or rep["redundancy"]["near"]:
+    if rep["redundancy"].get("bare_trigger") and rep["redundancy"]["exact"]:
+        add("   " + p.dim(wrap(
+            "This is the bare-trigger style: the captions carry the trigger and "
+            "nothing else, so they are identical on purpose and the model reads "
+            "every attribute off the pixels. Nothing here is promptable "
+            "separately - that is the trade you made, not a defect.",
+            92, "   ")))
+    elif rep["redundancy"]["exact"] or rep["redundancy"]["near"]:
         add("   " + p.dim(wrap(
             "Identical or near-identical captions on visually different images "
             "give the model no signal to disambiguate them. It averages them.",
@@ -256,6 +291,9 @@ def render_markdown(rep, args):
             % ", ".join("`%s`" % f for f in rep["meta"]["fuse"]))
     add("- thresholds: critical >= %.0f%%, warning >= %.0f%%, info >= %.0f%%"
         % (100 * args.critical_threshold, 100 * args.warn_threshold, 100 * args.info_threshold))
+    if rep["meta"].get("bare_trigger"):
+        add("- mode: **bare-trigger set** - every caption is the trigger and "
+            "nothing else, so duplicate and diversity checks report INFO")
     add("- verdict: **%s** (%d critical, %d warning)\n"
         % ("FAIL" if rep["summary"]["critical"] else "PASS",
            rep["summary"]["critical"], rep["summary"]["warning"]))
@@ -290,6 +328,11 @@ def render_markdown(rep, args):
         add("| %s | `%s` | %s | %d | %.1f%% | %.2f |"
             % (r["severity"], r["term"], r["view"], r["df"],
                100 * r["df_ratio"], r["p_given_trigger"]))
+    note = suppressed_note(rep["df"], args)
+    if note:
+        add("")
+        for line in note:
+            add("_%s_" % line.strip())
 
     add("\n## 4. Trigger co-occurrence and interpretation\n")
     flagged = [r for r in rep["df"]["primary"]

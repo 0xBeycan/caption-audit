@@ -10,6 +10,8 @@ import statistics
 from collections import Counter, defaultdict
 
 from .constants import (
+    CONNECTORS,
+    FUNCTION_WORDS,
     SEV_CRITICAL,
     SEV_EXPECTED,
     SEV_INFO,
@@ -289,9 +291,13 @@ def check_document_frequency(captions, trigger, class_words, args):
             is_expected = (term in expected_terms
                            or any(t in expected_terms for t in toks)
                            or " ".join(toks) in expected_terms)
-            all_stop = all(t in STOPWORDS for t in toks)
-            ends_stop = toks[-1] in STOPWORDS
-            stopword_fragment = all_stop or (len(toks) > 1 and ends_stop)
+            # a term made only of function words, or ending in one, is a
+            # fragment of a phrase rather than a describable attribute
+            all_fn = all(t in FUNCTION_WORDS for t in toks)
+            ends_fn = toks[-1] in FUNCTION_WORDS
+            stopword_fragment = all_fn or (len(toks) > 1 and ends_fn)
+            fragment_reason = ("relational word" if any(t in CONNECTORS for t in toks)
+                               else "function word")
 
             if ratio >= args.critical_threshold:
                 sev = SEV_CRITICAL
@@ -313,7 +319,7 @@ def check_document_frequency(captions, trigger, class_words, args):
             elif is_fused:
                 sev, flagged, reason = SEV_INTENDED, False, "declared --fuse"
             elif stopword_fragment and not args.no_stopwords:
-                flagged, reason = False, "function word"
+                flagged, reason = False, fragment_reason
 
             p_given = (df_trig[term] / n_trig) if n_trig else 0.0
             rows.append({
@@ -345,6 +351,11 @@ def check_document_frequency(captions, trigger, class_words, args):
         "rows": rows,
         "flagged": [r for r in rows if r["flagged"]],
         "primary": [r for r in rows if r["flagged"] and not r["subsumed_by"]],
+        # kept out of the flag list by the function-word filter: reported as a
+        # one-line footnote so a hidden 60% term is never silently hidden
+        "suppressed": [r for r in rows
+                       if not r["flagged"] and not r["subsumed_by"]
+                       and r["severity"] in (SEV_CRITICAL, SEV_WARNING, SEV_INFO)],
         "intended": [r for r in rows if r["severity"] == SEV_INTENDED
                      and not r["subsumed_by"]],
     }
@@ -384,7 +395,28 @@ def mark_subsumed(rows):
                 small["subsumed_by"] = big["term"]
                 break
 
-def check_redundancy(captions, jaccard_threshold=0.9):
+def is_bare_trigger_set(captions, trigger, class_words):
+    """True when every caption is the trigger (plus declared class words) and
+    nothing else.
+
+    That is a real captioning style, not a defect: you write only the trigger
+    and let the images carry everything. It produces byte-identical captions and
+    a type-token ratio near zero by construction, so the duplicate and diversity
+    checks would otherwise fail a set that is exactly what its author intended.
+    Detected rather than declared with a flag - there is no ambiguity to resolve
+    once every caption is literally the same declared tokens.
+    """
+    declared = set(tokenize(trigger))
+    for cw in class_words or []:
+        declared.update(tokenize(cw))
+    if not declared:
+        return False
+    usable = [c for c in captions if not c.empty]
+    if not usable:
+        return False
+    return all(set(c.tokens) <= declared for c in usable)
+
+def check_redundancy(captions, jaccard_threshold=0.9, bare_trigger=False):
     exact = defaultdict(list)
     for c in captions:
         key = " ".join(c.tokens)
@@ -411,20 +443,26 @@ def check_redundancy(captions, jaccard_threshold=0.9):
     near.sort(key=lambda p: -p["jaccard"])
 
     findings = []
-    if dup_groups:
+    if dup_groups and bare_trigger:
+        findings.append((SEV_INFO,
+                         "%d group(s) of byte-identical captions - bare-trigger set, "
+                         "identical by construction" % len(dup_groups),
+                         ["%s  <-  %s" % (", ".join(g["files"]), shorten(g["caption"], 70))
+                          for g in dup_groups]))
+    elif dup_groups:
         findings.append((SEV_CRITICAL,
                          "%d group(s) of byte-identical captions" % len(dup_groups),
                          ["%s  <-  %s" % (", ".join(g["files"]), shorten(g["caption"], 70))
                           for g in dup_groups]))
-    if near:
+    if near and not bare_trigger:
         findings.append((SEV_WARNING,
                          "%d near-duplicate caption pair(s) (Jaccard >= %.2f)"
                          % (len(near), jaccard_threshold),
                          ["%s ~ %s  (%.2f)" % (p["a"], p["b"], p["jaccard"]) for p in near[:40]]))
     return {"exact": dup_groups, "near": near, "threshold": jaccard_threshold,
-            "findings": findings, "seen": seen_exact}
+            "bare_trigger": bare_trigger, "findings": findings, "seen": seen_exact}
 
-def check_distribution(captions):
+def check_distribution(captions, bare_trigger=False):
     lengths = [len(c.tokens) for c in captions if not c.empty]
     all_tokens = [t for c in captions for t in c.tokens]
     counts = Counter(all_tokens)
@@ -464,7 +502,15 @@ def check_distribution(captions):
                          "%d caption length outlier(s) (|z| >= 2)" % len(outliers),
                          ["%s: %d tokens (z=%+.1f)" % (o["file"], o["tokens"], o["z"])
                           for o in outliers[:20]]))
-    if stats["type_token_ratio"] and stats["type_token_ratio"] < 0.25:
+    if stats["type_token_ratio"] and bare_trigger:
+        findings.append((SEV_INFO,
+                         "bare-trigger set: type-token ratio %.3f is the trigger "
+                         "repeated, not thin prose" % stats["type_token_ratio"],
+                         ["%d unique token(s) over %d total, all of them declared"
+                          % (unique, total),
+                          "nothing to diversify here: the images carry every "
+                          "attribute, and no wording exists that could vary"]))
+    elif stats["type_token_ratio"] and stats["type_token_ratio"] < 0.25:
         findings.append((SEV_WARNING,
                          "low vocabulary diversity: type-token ratio %.3f"
                          % stats["type_token_ratio"],
@@ -474,6 +520,7 @@ def check_distribution(captions):
                           "few ways of saying anything, so paraphrases at inference "
                           "land off-distribution"]))
     stats["outliers"] = outliers
+    stats["bare_trigger"] = bare_trigger
     stats["findings"] = findings
     return stats
 

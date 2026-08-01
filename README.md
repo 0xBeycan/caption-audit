@@ -148,7 +148,8 @@ dataset that separates the two concepts.
 ### 5. Caption redundancy
 Byte-identical captions, and near-duplicates by token-set Jaccard similarity (default `>= 0.9`).
 Identical captions on visually different images give the model no signal to disambiguate them, so it
-averages them.
+averages them. Unless the set is a [bare-trigger set](#bare-trigger-sets) — then they are identical
+on purpose and reported as INFO.
 
 ### 6. Distribution health
 Caption length min/median/max/stdev with outlier detection, plus vocabulary diversity —
@@ -292,6 +293,47 @@ get their own interpretation block or inflate the count.
 **Function words** are counted but kept out of the flag list, since `a`, `the` and `with` being
 everywhere tells you nothing. `--no-stopwords` turns the filter off.
 
+**Relational words** — `wearing`, `holding`, `carrying`, `showing`, `featuring` and their
+inflections — are treated the same way, and so is any phrase ending in one (`woman wearing`).
+
+`wearing` in 60% of captions is not a bias. There is no other word for it, and every clothed subject
+is wearing something; deleting it is not a fix and neither is shooting contrast data. What *can* be
+biased is the object it introduces, and that is already measured on its own — `red scarf` and
+`wearing a red scarf` are flagged normally. So the connector is reported as a footnote under the
+table with its real DF, and left out of the flag list, the interpretation section and the exit code:
+
+```
+   4 term(s) above the info threshold are not flagged: function and relational words
+   relational, so the bias would be in what follows, not in the word itself: wearing 70%
+```
+
+`--no-stopwords` puts them back.
+
+---
+
+## Bare-trigger sets
+
+Writing *only* the trigger in every caption and letting the images carry everything is a real
+captioning style. It also produces byte-identical captions and a type-token ratio near zero, which
+is what the duplicate and diversity checks exist to catch — so the style used to fail its own audit
+with a CRITICAL and exit 1.
+
+When every caption is the trigger plus any declared `--class-word` and nothing else, caption-audit
+recognises the shape and says so:
+
+```
+mode     : bare-trigger set - every caption is the trigger and nothing else.
+           Duplicate and diversity checks report INFO.
+```
+
+Both findings drop to INFO and the run exits 0. Nothing is hidden — the duplicate group and the
+ratio are still printed, with the trade spelled out: nothing in those images is separately
+promptable, which is what you chose. It is detected, not declared: one descriptive caption in the
+set and the exemption is gone, because a half-captioned set is not a style.
+
+A `--class-word` you declared but never wrote still warns. The style explains the duplicates; it
+does not excuse a word that is not there.
+
 ---
 
 ## Options
@@ -317,7 +359,7 @@ thresholds
   --info-threshold F        default 0.35, below this nothing is reported
   --ngram-max N             longest phrase analysed, default 3
   --jaccard F               near-duplicate threshold, default 0.9
-  --no-stopwords            stop filtering function words out of the flag list
+  --no-stopwords            stop filtering function and relational words out of the flag list
 
 output
   --format {term,md,json}   term (default), markdown, or JSON for diffing runs
