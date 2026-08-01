@@ -12,7 +12,7 @@ from contextlib import redirect_stdout
 
 from caption_audit.checks import check_distribution, check_redundancy
 from caption_audit.cli import main
-from caption_audit.constants import SEV_CRITICAL, SEV_INTENDED
+from caption_audit.constants import SEV_CRITICAL, SEV_EXPECTED, SEV_INTENDED
 from caption_audit.text import levenshtein, ngrams_of, segments, tokenize
 
 TRIGGER = "sksperson"
@@ -43,6 +43,23 @@ CLEAN = [
     "sks1 by a lake, black raincoat, fog",
     "sks1 inside a train, white blouse, window light",
 ]
+
+# trigger and class word declared and actually written, as a bigram in every
+# caption: the shape a correctly declared run has
+CLASSED = [
+    "m3i-l1 woman, standing in a doorway, warm light",
+    "m3i-l1 woman, sitting on a stool, cold light",
+    "m3i-l1 woman, walking down a street, overcast sky",
+    "m3i-l1 woman, holding a cup, kitchen background",
+]
+
+# the same set with the class word declared on the command line but never
+# written into a caption - the case that used to report nothing at all
+UNCLASSED = [c.replace("m3i-l1 woman", "m3i-l1") for c in CLASSED]
+
+# multi-token class word, present as a phrase in three captions of four
+PHRASED = ([c.replace("m3i-l1 woman", "m3i-l1 young woman") for c in CLASSED[:3]]
+           + [CLASSED[3]])
 
 PNG = b"\x89PNG\r\n\x1a\n"
 
@@ -207,6 +224,94 @@ class CliTests(unittest.TestCase):
         os.makedirs(empty)
         code, _ = run_cli("--dir", empty, "--trigger", "x")
         self.assertEqual(code, 2)
+
+
+class DeclaredTermTests(unittest.TestCase):
+    """A declared term used to reach the table only when its document frequency
+    cleared the info threshold. A --class-word that was never written into the
+    captions therefore produced no row, no warning and a clean PASS."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.classed = build(os.path.join(self.tmp, "classed"), CLASSED)
+        self.unclassed = build(os.path.join(self.tmp, "unclassed"), UNCLASSED)
+
+    def test_class_word_at_zero_is_visible_and_warns(self):
+        code, out = run_cli("--dir", self.unclassed, "--trigger", "m3i-l1",
+                            "--class-word", "woman", "--no-color")
+        self.assertEqual(code, 0)  # a WARNING never moves the gate
+        self.assertIn("class woman   : 0.0% (0/4)", out)
+        self.assertRegex(out, r"EXPECTED\s+woman\s+declared\s+0\s+0\.0%")
+        self.assertIn("declared class word 'woman' appears in 0/4 captions", out)
+        self.assertIn("drop --class-word woman", out)
+        self.assertIn("PASS WITH WARNINGS", out)
+
+    def test_class_word_at_full_coverage_is_expected_and_silent(self):
+        code, out = run_cli("--dir", self.classed, "--trigger", "m3i-l1",
+                            "--class-word", "woman", "--no-color")
+        self.assertEqual(code, 0)
+        self.assertIn("class woman   : 100.0% (4/4)", out)
+        self.assertRegex(out, r"EXPECTED\s+woman\s+unigram\s+4\s+100\.0%")
+        self.assertNotIn("declared class word", out)
+        self.assertIn("no critical findings", out)
+
+    def test_trigger_plus_class_bigram_stays_expected(self):
+        """LOCK-IN. The trigger+class bigram at 100% is the declared identity,
+        not a fusion finding, and its fragments belong under it. This is
+        correct today and must stay that way."""
+        code, out = run_cli("--dir", self.classed, "--trigger", "m3i-l1",
+                            "--class-word", "woman", "--no-color")
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"EXPECTED\s+m3i-l1 woman\s+segment\+bigram\s+4\s+100\.0%")
+        self.assertIn("(part of 'm3i-l1 woman')", out)  # fragments subsumed
+        _, js = run_cli("--dir", self.classed, "--trigger", "m3i-l1",
+                        "--class-word", "woman", "--format", "json")
+        data = json.loads(js)
+        self.assertEqual(data["summary"]["critical"], 0)
+        self.assertFalse([r for r in data["df"]["primary"] if r["severity"] == SEV_CRITICAL])
+
+    def test_fuse_term_at_zero_is_visible_as_intended(self):
+        code, out = run_cli("--dir", self.classed, "--trigger", "m3i-l1",
+                            "--class-word", "woman", "--fuse", "red scarf", "--no-color")
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"INTENDED\s+red scarf\s+declared\s+0\s+0\.0%")
+
+    def test_multi_token_class_word_matches_at_phrase_level(self):
+        d = build(os.path.join(self.tmp, "phrased"), PHRASED)
+        # declared with capitals against lowercase captions, like the trigger
+        code, out = run_cli("--dir", d, "--trigger", "m3i-l1",
+                            "--class-word", "Young Woman", "--no-color")
+        self.assertEqual(code, 0)
+        self.assertIn("75.0% (3/4)", out)
+        self.assertRegex(out, r"EXPECTED\s+young woman\s+bigram\s+3\s+75\.0%")
+        self.assertIn("appears in 3/4 captions", out)
+
+    def test_declared_row_survives_max_rows(self):
+        code, out = run_cli("--dir", self.unclassed, "--trigger", "m3i-l1",
+                            "--class-word", "woman", "--max-rows", "1", "--no-color")
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"EXPECTED\s+woman\s+declared")
+
+    def test_declared_terms_reach_json_and_markdown(self):
+        _, js = run_cli("--dir", self.unclassed, "--trigger", "m3i-l1",
+                        "--class-word", "woman", "--fuse", "red scarf",
+                        "--format", "json")
+        data = json.loads(js)
+        cov = data["trigger"]["class_word_coverage"]
+        self.assertEqual([c["word"] for c in cov], ["woman"])
+        self.assertEqual(cov[0]["coverage"], 0.0)
+        self.assertEqual(cov[0]["missing_files"],
+                         ["img_001", "img_002", "img_003", "img_004"])
+        declared = {r["term"]: r for r in data["df"]["rows"] if r["declared"]}
+        self.assertEqual(declared["woman"]["severity"], SEV_EXPECTED)
+        self.assertEqual(declared["woman"]["df"], 0)
+        self.assertEqual(declared["red scarf"]["severity"], SEV_INTENDED)
+
+        _, md = run_cli("--dir", self.unclassed, "--trigger", "m3i-l1",
+                        "--class-word", "woman", "--format", "md")
+        self.assertIn("- class word `woman` coverage: 0.0% (0/4)", md)
+        self.assertIn("| EXPECTED | `woman` | declared | 0 | 0.0% |", md)
 
 
 if __name__ == "__main__":

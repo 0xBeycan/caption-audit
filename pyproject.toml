@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "caption-audit"
-version = "1.1.1"
+version = "1.2.0"
 description = "Find the tokens that are fused with your LoRA trigger word, before you spend a training run."
 readme = "README.md"
 requires-python = ">=3.9"

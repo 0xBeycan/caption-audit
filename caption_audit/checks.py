@@ -63,6 +63,32 @@ def check_pairing(captions, img_paths, orphan_images, caption_only):
         "findings": findings,
     }
 
+def check_class_word_coverage(captions, class_words):
+    """Trigger coverage, measured per declared class word.
+
+    Matched exactly the way the trigger is: normalised tokens, contiguous, so
+    case never matters and a multi-token class word ('young woman') is found as
+    a phrase rather than as two loose words.
+    """
+    n = len(captions)
+    out = []
+    for word in class_words or []:
+        toks = tokenize(word)
+        if not toks:
+            continue
+        missing = [c.stem for c in captions
+                   if find_subsequence(c.tokens, toks) is None]
+        present = n - len(missing)
+        out.append({
+            "word": word,
+            "tokens": toks,
+            "present": present,
+            "total": n,
+            "coverage": (present / n) if n else 0.0,
+            "missing_files": missing,
+        })
+    return out
+
 def check_trigger(captions, trigger, class_words):
     trig = normalize_text(trigger)
     trig_tokens = tokenize(trig)
@@ -115,6 +141,19 @@ def check_trigger(captions, trigger, class_words):
             for p, ct in sorted(positions.items())
         ]))
 
+    # a class word you declared but never wrote into the captions is a silent
+    # trap: nothing downstream misses it, so the run passes clean
+    class_coverage = check_class_word_coverage(captions, class_words)
+    for cw in class_coverage:
+        if cw["coverage"] >= 1.0:
+            continue
+        findings.append((SEV_WARNING,
+                         "declared class word '%s' appears in %d/%d captions - either "
+                         "add it to the captions or drop --class-word %s"
+                         % (cw["word"], cw["present"], cw["total"], cw["word"]),
+                         cw["missing_files"] if cw["present"]
+                         else ["not present in any caption in this set"]))
+
     return {
         "trigger": trigger,
         "present": present,
@@ -125,8 +164,64 @@ def check_trigger(captions, trigger, class_words):
         "first_token_pct": first_pct,
         "variants": variants,
         "class_words": class_words,
+        "class_word_coverage": class_coverage,
         "findings": findings,
     }
+
+def declared_terms(trigger, class_words, fuse):
+    """The terms the user explicitly declared, normalised the way captions are.
+
+    Registration order encodes the precedence used when classifying view rows:
+    a term declared both as a class word and with --fuse stays EXPECTED.
+    """
+    out = {}
+    for raw in [trigger] + list(class_words or []):
+        term = " ".join(tokenize(raw))
+        if term:
+            out.setdefault(term, SEV_EXPECTED)
+    for raw in fuse or []:
+        term = " ".join(tokenize(raw))
+        if term:
+            out.setdefault(term, SEV_INTENDED)
+    return out
+
+def declared_rows(captions, declared, seen, trigger_stems, n, n_trig):
+    """Rows for declared terms that no view produced - because the term is
+    absent from the captions, or longer than --ngram-max.
+
+    A declared term the table never mentions is the reporting gap this exists to
+    close: a --class-word you forgot to write into the captions used to leave no
+    trace at all, so the audit passed clean.
+    """
+    out = []
+    for term, sev in declared.items():
+        if term in seen:
+            continue
+        toks = term.split()
+        # segment-bounded, same as the n-gram views, so the number never
+        # contradicts a neighbouring row
+        files = sorted(c.stem for c in captions
+                       if any(is_contiguous_in(toks, st) for st in c.seg_tokens))
+        count = len(files)
+        with_trig = sum(1 for s in files if s in trigger_stems)
+        out.append({
+            "term": term,
+            "view": "declared",
+            "views": ["declared"],
+            "n": len(toks),
+            "size": len(toks),
+            "df": count,
+            "df_ratio": (count / n) if n else 0.0,
+            "p_given_trigger": (with_trig / n_trig) if n_trig else 0.0,
+            "severity": sev,
+            "flagged": False,
+            "suppressed_reason": ("declared trigger/class word"
+                                  if sev == SEV_EXPECTED else "declared --fuse"),
+            "subsumed_by": None,
+            "declared": True,
+            "files": files,
+        })
+    return out
 
 def check_document_frequency(captions, trigger, class_words, args):
     """Document frequency: in how many captions does the term appear at least
@@ -150,6 +245,10 @@ def check_document_frequency(captions, trigger, class_words, args):
     # to bake into the trigger (a character's fixed hair, a product's fixed logo)
     fuse_specs = [tokenize(f) for f in getattr(args, "fuse", []) or []]
     fuse_specs = [f for f in fuse_specs if f]
+
+    # the exact terms the user declared - not their fragments, which --fuse also
+    # covers. These are the ones that must reach the table at any frequency
+    declared = declared_terms(trigger, class_words, getattr(args, "fuse", []) or [])
 
     trigger_stems = {c.stem for c in trigger_docs}
 
@@ -183,7 +282,8 @@ def check_document_frequency(captions, trigger, class_words, args):
     for view, (df, df_trig, files, n_gram) in views.items():
         for term, count in df.items():
             ratio = count / n if n else 0.0
-            if ratio < args.info_threshold:
+            is_declared = term in declared
+            if ratio < args.info_threshold and not is_declared:
                 continue
             toks = term.split()
             is_expected = (term in expected_terms
@@ -229,10 +329,13 @@ def check_document_frequency(captions, trigger, class_words, args):
                 "flagged": flagged,
                 "suppressed_reason": reason,
                 "subsumed_by": None,
+                "declared": is_declared,
                 "files": sorted(files[term]),
             })
 
     rows = merge_views(rows)
+    rows.extend(declared_rows(captions, declared, {r["term"] for r in rows},
+                              trigger_stems, n, n_trig))
     mark_subsumed(rows)
     rows.sort(key=lambda r: (SEV_ORDER[r["severity"]], r["subsumed_by"] is not None,
                              -r["df_ratio"], -r["size"], r["term"]))

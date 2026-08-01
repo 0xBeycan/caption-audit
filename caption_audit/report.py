@@ -58,6 +58,16 @@ def table_row(p, r):
                shorten(r["term"], 38), r["view"], r["df"],
                100 * r["df_ratio"], r["p_given_trigger"], p.dim(mark)))
 
+def clip_rows(rows, max_rows):
+    """Trim the table to --max-rows, but never drop a declared term.
+
+    EXPECTED and INTENDED sort last, so on a large set a class word sitting at
+    0% would be exactly the row the cut removes.
+    """
+    shown = rows[:max_rows]
+    kept = [r for r in rows[max_rows:] if r.get("declared")]
+    return shown + kept, len(rows) - len(shown) - len(kept)
+
 def render_findings(add, p, findings, ok=None):
     if not findings:
         if ok:
@@ -111,6 +121,10 @@ def render_term_report(rep, p, args):
                          for k, v in t["positions"].items())
         add("   position      : %s" % dist)
         add("   first token   : %.0f%% of captions" % (100 * t["first_token_pct"]))
+    for cw in t.get("class_word_coverage", []):
+        covs = "%.1f%% (%d/%d)" % (100 * cw["coverage"], cw["present"], cw["total"])
+        add("   %-14s: %s" % ("class %s" % shorten(cw["word"], 8),
+                              p.green(covs) if cw["coverage"] >= 1.0 else p.yellow(covs)))
     render_findings(add, p, t["findings"],
                     ok="trigger present, consistently placed, no spelling variants")
     add("")
@@ -128,11 +142,11 @@ def render_term_report(rep, p, args):
     if not rows:
         add(p.green("   no term above the info threshold. Distribution looks spread."))
     else:
+        shown, hidden = clip_rows(rows, args.max_rows)
         add(table_header(p))
-        for r in rows[:args.max_rows]:
+        for r in shown:
             add(table_row(p, r))
-        hidden = len(rows) - args.max_rows
-        if hidden > 0:
+        if hidden:
             add(p.dim("   ... %d more rows (raise --max-rows)" % hidden))
     add("")
 
@@ -256,6 +270,9 @@ def render_markdown(rep, args):
     if t["positions"]:
         add("- position distribution: %s"
             % ", ".join("idx %d x%d" % (k, v) for k, v in t["positions"].items()))
+    for cw in t.get("class_word_coverage", []):
+        add("- class word `%s` coverage: %.1f%% (%d/%d)"
+            % (cw["word"], 100 * cw["coverage"], cw["present"], cw["total"]))
     add("")
     md_findings(add, t["findings"], "Trigger present everywhere, no spelling variants.")
 
@@ -268,7 +285,8 @@ def render_markdown(rep, args):
             if r["flagged"] or r["severity"] in (SEV_EXPECTED, SEV_INTENDED)]
     if args.no_stopwords:
         rows = rep["df"]["rows"]
-    for r in rows[:args.max_rows]:
+    shown, _ = clip_rows(rows, args.max_rows)
+    for r in shown:
         add("| %s | `%s` | %s | %d | %.1f%% | %.2f |"
             % (r["severity"], r["term"], r["view"], r["df"],
                100 * r["df_ratio"], r["p_given_trigger"]))

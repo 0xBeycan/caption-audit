@@ -95,6 +95,21 @@ Coverage (is the trigger in 100% of captions?), position distribution (is it con
 and near-miss spelling variants found by edit distance — the `sksperson` / `sksperso` typo that
 silently removes an image from your concept.
 
+Every `--class-word` gets the same coverage line, measured and matched the same way. A class word
+you declared but never wrote into the captions is a `WARNING`:
+
+```
+   coverage      : 100.0% (35/35)
+   position      : idx 0: 35 (100%)
+   first token   : 100% of captions
+   class woman   : 0.0% (0/35)
+   [WARNING] declared class word 'woman' appears in 0/35 captions - either add it to
+             the captions or drop --class-word woman
+```
+
+`WARNING` does not change the exit code — the gate stays CRITICAL-only — but the declaration is
+never silently ignored.
+
 ### 3. Document frequency — the primary check
 For every word, 2-word phrase, 3-word phrase and whole comma segment, caption-audit computes **document
 frequency**: in how many captions the term appears *at least once*.
@@ -111,6 +126,19 @@ a word present in every caption, and raw counts cannot tell those apart.
 | — | `EXPECTED` | the trigger or a `--class-word`; supposed to be everywhere |
 
 Thresholds are configurable with `--critical-threshold`, `--warn-threshold`, `--info-threshold`.
+
+**Declared terms ignore the info threshold.** Every `--trigger`, `--class-word` and `--fuse` term
+gets a row at its real document frequency, including `0.0%`, and is never dropped by `--max-rows`.
+A term that is absent from the captions entirely is shown in the `declared` view:
+
+```
+SEVERITY  TERM              VIEW        DF    DF%  P(t|trg)
+INTENDED  red scarf         declared     0   0.0%      0.00  (declared --fuse)
+EXPECTED  woman             declared     0   0.0%      0.00
+```
+
+Otherwise a declaration you forgot to write into the captions leaves no trace anywhere in the
+report, and the run passes clean.
 
 ### 4. Trigger co-occurrence
 For every flagged token, `P(token | trigger present)`. Tokens sitting at **1.00** are the dangerous
@@ -160,6 +188,23 @@ Doing the wrong one of those two fixes wastes an entire run. That is why it asks
 
 ---
 
+## `--class-word`: what the trigger is a kind of
+
+```bash
+caption-audit ./dataset --trigger sks1 --class-word woman
+```
+
+A class word is supposed to be in every caption, so it is reported as `EXPECTED` and never flagged.
+Declaring it is what stops `woman` at 100% from being read as accidental fusion.
+
+Repeatable, matched exactly the way the trigger is — case-insensitive, and multi-token class words
+(`--class-word "young woman"`) are matched as a phrase, so they land on the bigram rather than on
+two loose words. `sks1 woman` at 100% is reported as the declared identity bigram, with `sks1` and
+`woman` shown underneath it as `(part of 'sks1 woman')`.
+
+The declaration is checked, not just believed: coverage below 100% is a `WARNING`, and the term
+keeps its table row at whatever its real frequency turns out to be.
+
 ## `--fuse`: when fusion is the goal
 
 Sometimes you *want* an attribute welded to the trigger. A character's signature scarf is part of who they are;
@@ -171,7 +216,8 @@ caption-audit ./dataset --trigger sks1 --fuse "red scarf"
 
 The phrase and all of its fragments (`red`, `scarf`, `bright red silk scarf`) move to
 `INTENDED`, stay visible in the table, and stop affecting the exit code — so the gate now enforces
-*your* intent rather than a generic default.
+*your* intent rather than a generic default. The declared phrase keeps its row even at `0%`, so a
+`--fuse` that no longer matches your captions is visible rather than silently inert.
 
 It still reminds you what you signed up for: once trained, you will not be able to prompt that
 attribute away or vary it.
@@ -260,7 +306,8 @@ input
 
 what the trigger is supposed to own
   --trigger TRIGGER         the trigger word; inferred and marked [INFERRED] if omitted
-  --class-word WORD         e.g. 'woman', 'car'. Repeatable. Shown as EXPECTED, never flagged
+  --class-word WORD         e.g. 'woman', 'car'. Repeatable. Shown as EXPECTED, never flagged.
+                            Coverage below 100% is a WARNING
   --fuse TERM               an attribute you WANT fused. Repeatable. Shown as INTENDED,
                             excluded from the exit code
 
@@ -284,7 +331,8 @@ output
 Supported image extensions: `.png` `.jpg` `.jpeg` `.webp`. Captions are `.txt` sidecars sharing the
 image's basename.
 
-**Exit codes:** `0` clean, `1` at least one CRITICAL finding, `2` bad input.
+**Exit codes:** `0` clean, `1` at least one CRITICAL finding, `2` bad input. `WARNING` findings are
+reported but never change the exit code.
 
 ---
 
@@ -325,7 +373,7 @@ git clone https://github.com/0xBeycan/caption-audit
 cd caption-audit
 
 python -m unittest discover -s tests   # no dependencies at all
-uv run --extra dev pytest -q           # same 17 tests, nicer output
+uv run --extra dev pytest -q           # same 24 tests, nicer output
 uv run --extra dev ruff check .
 uv build
 ```
@@ -336,7 +384,9 @@ against the console script.
 
 The test suite builds a synthetic fixture containing one of each defect — a fused adjective phrase at
 100%, a duplicate caption pair, a near-duplicate pair, an orphan image, an empty caption, a non-UTF8
-file and a trigger typo — and asserts that every check fires.
+file and a trigger typo — and asserts that every check fires. A second fixture covers declared terms
+as a differential pair: the same captions with and without the class word actually written into
+them, so a declaration at 0% and the same declaration at 100% are both pinned.
 
 ## License
 
