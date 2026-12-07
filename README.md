@@ -49,7 +49,7 @@ uv tool install caption-audit      # uv, installs the CLI globally
 uvx caption-audit --trigger sks1   # uv, run without installing
 ```
 
-Python 3.9+. **Zero dependencies** — standard library only.
+Python 3.10+. **Zero dependencies** — standard library only.
 
 ---
 
@@ -415,12 +415,12 @@ git clone https://github.com/0xBeycan/caption-audit
 cd caption-audit
 
 python -m unittest discover -s tests   # no dependencies at all
-uv run --extra dev pytest -q           # same 24 tests, nicer output
+uv run --extra dev pytest -q           # the same tests, nicer output
 uv run --extra dev ruff check .
 uv build
 ```
 
-CI runs the suite on Python 3.9–3.14, lints, then installs the built wheel into
+CI runs the suite on Python 3.10–3.14, lints, audits `uv.lock`, then installs the built wheel into
 a clean environment and re-runs the tests plus an end-to-end exit-code check
 against the console script.
 

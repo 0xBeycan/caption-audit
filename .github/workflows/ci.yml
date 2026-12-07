@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
 
@@ -20,10 +20,10 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
-          cache-dependency-glob: "pyproject.toml"
+          cache-dependency-glob: "uv.lock"
 
       - name: Run tests
-        run: uv run --extra dev pytest -q
+        run: uv run --locked --extra dev pytest -q
 
   lint:
     runs-on: ubuntu-latest
@@ -34,10 +34,22 @@ jobs:
         uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-          cache-dependency-glob: "pyproject.toml"
+          cache-dependency-glob: "uv.lock"
 
       - name: Ruff
-        run: uv run --extra dev ruff check .
+        run: uv run --locked --extra dev ruff check .
+
+  # Known vulnerabilities (OSV) in the packages uv.lock pins.
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Audit uv.lock
+        run: uv audit --locked --preview-features audit-command
 
   # Prove the console script and the module entry point actually work after a
   # clean install. The source-tree tests import from caption_audit/ and call main()
@@ -52,7 +64,7 @@ jobs:
         uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-          cache-dependency-glob: "pyproject.toml"
+          cache-dependency-glob: "uv.lock"
 
       - name: Build wheel
         run: uv build --wheel
