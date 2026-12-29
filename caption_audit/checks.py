@@ -32,7 +32,7 @@ from .text import (
 
 
 def check_pairing(captions, img_paths, orphan_images, caption_only):
-    missing_caption = [(s, os.path.basename(img_paths[s])) for s in orphan_images]
+    missing_caption = [(s, s + os.path.splitext(img_paths[s])[1]) for s in orphan_images]
     missing_image = [c.stem for c in captions if not c.has_image]
     empty = [c.stem for c in captions if c.empty]
     encoding = [(c.stem, c.encoding_error) for c in captions if c.encoding_error]

@@ -13,6 +13,7 @@ from contextlib import redirect_stdout
 from caption_audit.checks import check_distribution, check_redundancy
 from caption_audit.cli import main
 from caption_audit.constants import SEV_CRITICAL, SEV_EXPECTED, SEV_INTENDED
+from caption_audit.loader import scan_dir
 from caption_audit.text import levenshtein, ngrams_of, segments, tokenize
 
 TRIGGER = "sksperson"
@@ -135,14 +136,91 @@ class TextTests(unittest.TestCase):
         self.assertGreater(levenshtein("banana", "sksperson"), 2)
 
 
+class RecursivePairingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def put(self, name, text=None):
+        path = os.path.join(self.tmp, *name.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(PNG if text is None else text.encode("utf-8"))
+        return path
+
+    def test_reused_numbers_do_not_change_word_frequencies(self):
+        for folder, color in [("a", "red"), ("b", "blue")]:
+            self.put(folder + "/001.txt", "qvtls1, " + color)
+            self.put(folder + "/001.png")
+        code, out = run_cli(self.tmp, "--recursive", "--trigger", "qvtls1", "--format", "json")
+        report = json.loads(out)
+        self.assertEqual(report["pairing"]["captions"], 2)
+        self.assertEqual(report["pairing"]["images"], 2)
+        self.assertEqual(code, 0)
+        self.assertEqual({r["term"]: r["df_ratio"] for r in report["df"]["primary"]},
+                         {"red": 0.5, "blue": 0.5})
+
+    def test_unmatched_files_are_identified_by_folder(self):
+        self.put("a/001.txt", "qvtls1, red")
+        self.put("b/001.PNG")
+        self.put("a/002.txt", "qvtls1, yellow")
+        self.put("a/002.png")
+        self.put("b/003.txt", "qvtls1, green")
+        self.put("b/003.png")
+        args = [self.tmp, "--recursive", "--trigger", "qvtls1", "--format"]
+        code, out = run_cli(*args, "json")
+        self.assertEqual(code, 1)
+        pairs = json.loads(out)["pairing"]
+        self.assertEqual(pairs["images_without_caption"], [["b/001", "b/001.PNG"]])
+        self.assertEqual(pairs["captions_without_image"], ["a/001"])
+        for fmt in ("md", "term"):
+            _, out = run_cli(*args, fmt)
+            self.assertIn("b/001.PNG", out)
+            self.assertIn("a/001", out)
+
+    def test_separate_roots_and_local_image_priority(self):
+        self.put("labels/a/001.txt", "qvtls1, red")
+        self.put("labels/b/001.txt", "qvtls1, blue")
+        local = self.put("labels/a/001.jpg")
+        self.put("images/a/001.png")
+        remote = self.put("images/b/001.webp")
+        captions, images, orphans = scan_dir(
+            os.path.join(self.tmp, "labels"), os.path.join(self.tmp, "images"), recursive=True)
+        self.assertEqual(images, {"a/001": local, "b/001": remote})
+        self.assertEqual([c.image_path for c in captions], [local, remote])
+        self.assertFalse(orphans)
+
+    def test_nested_image_root_is_only_scanned_once(self):
+        self.put("set/001.txt", "qvtls1, red")
+        image = self.put("images/set/001.png")
+        captions, images, orphans = scan_dir(
+            self.tmp, os.path.join(self.tmp, "images"), recursive=True)
+        self.assertEqual(images, {"set/001": image})
+        self.assertEqual(captions[0].image_path, image)
+        self.assertFalse(orphans)
+
+    def test_flat_names_and_hidden_files(self):
+        self.put("001.txt", "qvtls1, red")
+        image = self.put("001.png")
+        self.put("set/002.txt", "qvtls1, blue")
+        self.put("set/002.png")
+        self.put("set/.hidden.jpg")
+        self.put(".cache/003.png")
+        captions, images, orphans = scan_dir(self.tmp)
+        self.assertEqual([c.stem for c in captions], ["001"])
+        self.assertEqual(images, {"001": image})
+        self.assertFalse(orphans)
+        captions, images, orphans = scan_dir(self.tmp, recursive=True)
+        self.assertEqual([c.stem for c in captions], ["001", "set/002"])
+        self.assertFalse(orphans)
+
+
 class RedundancyTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def test_exact_and_near_duplicates(self):
-        from caption_audit.loader import scan_dir
-
         build(os.path.join(self.tmp, "d"), BROKEN)
         captions, _, _ = scan_dir(os.path.join(self.tmp, "d"))
         rep = check_redundancy(captions, 0.9)
@@ -151,8 +229,6 @@ class RedundancyTests(unittest.TestCase):
         self.assertTrue(any(p["jaccard"] >= 0.9 for p in rep["near"]))
 
     def test_distribution_reports_diversity(self):
-        from caption_audit.loader import scan_dir
-
         build(os.path.join(self.tmp, "c"), CLEAN)
         captions, _, _ = scan_dir(os.path.join(self.tmp, "c"))
         stats = check_distribution(captions)

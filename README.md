@@ -371,7 +371,10 @@ output
 ```
 
 Supported image extensions: `.png` `.jpg` `.jpeg` `.webp`. Captions are `.txt` sidecars sharing the
-image's basename.
+image's basename. With `--recursive`, matching uses the relative path without the extension,
+so `a/001` and `b/001` are separate samples. If you pass `--images-dir`, mirror the caption
+subfolders under that image root. Each root is scanned separately, even when one is nested
+inside the other. An image next to its caption takes priority over an external match.
 
 **Exit codes:** `0` clean, `1` at least one CRITICAL finding, `2` bad input. `WARNING` findings are
 reported but never change the exit code.

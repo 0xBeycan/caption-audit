@@ -24,24 +24,29 @@ class Caption:
         self.image_path = None
 
 def scan_dir(directory, images_dir=None, recursive=False):
-    """Collect caption files and image files, pair them by basename."""
-    def walk(root):
+    """Pair files by stem, keeping the relative folder in recursive scans."""
+    def walk(root, other):
         if recursive:
+            # Nested roots must not index one file under two different keys.
+            exclude = os.path.normcase(os.path.abspath(other)) if other else None
             for dirpath, dirnames, filenames in os.walk(root):
                 dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                if exclude:
+                    dirnames[:] = [d for d in dirnames if os.path.normcase(
+                        os.path.abspath(os.path.join(dirpath, d))) != exclude]
+                prefix = os.path.relpath(dirpath, root).replace(os.sep, "/")
                 for fn in filenames:
-                    yield os.path.join(dirpath, fn)
+                    if not fn.startswith("."):
+                        key = fn if prefix == "." else prefix + "/" + fn
+                        yield key, os.path.join(dirpath, fn)
         else:
             for fn in sorted(os.listdir(root)):
                 p = os.path.join(root, fn)
-                if os.path.isfile(p):
-                    yield p
+                if not fn.startswith(".") and os.path.isfile(p):
+                    yield fn, p
 
     cap_paths, img_paths = {}, {}
-    for p in walk(directory):
-        fn = os.path.basename(p)
-        if fn.startswith("."):
-            continue
+    for fn, p in walk(directory, images_dir):
         stem, ext = os.path.splitext(fn)
         ext = ext.lower()
         if ext == CAPTION_EXT:
@@ -50,10 +55,7 @@ def scan_dir(directory, images_dir=None, recursive=False):
             img_paths[stem] = p
 
     if images_dir:
-        for p in walk(images_dir):
-            fn = os.path.basename(p)
-            if fn.startswith("."):
-                continue
+        for fn, p in walk(images_dir, directory):
             stem, ext = os.path.splitext(fn)
             if ext.lower() in IMAGE_EXTS:
                 img_paths.setdefault(stem, p)
